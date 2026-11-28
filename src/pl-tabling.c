@@ -235,6 +235,7 @@ static void	reeval_complete(trie *atrie);
 static void	reset_reevaluation(trie *atrie);
 static bool	unify_component_status(term_t t, tbl_component *scc);
 static bool	simplify_answer(worklist *wl, trie_node *answer, int truth);
+static bool	simplify_answer_eagerly(worklist *wl, trie_node *answer);
 static bool	table_is_incomplete(trie *trie);
 static void	free_node_array(node_array *a);
 static int	idg_add_edge(trie *atrie, trie *ctrie);
@@ -867,7 +868,7 @@ wl_set_component(worklist *wl, tbl_component *c)
   wl->executing = false;
   if ( !wl->in_global_wl && wl_has_work(wl) )
     add_global_worklist(wl);
-  if ( wl->negative )
+  if ( wl->negative || !isEmptyBuffer(&wl->deferred_false) )
   { DEBUG(MSG_TABLING_MERGE,
 	  Sdprintf("Merging negative literal into SCC %zd\n",
 		   pointerToInt(c)));
@@ -1591,12 +1592,12 @@ retry:
       wl->undefined--;
       DEBUG(MSG_TABLING_SIMPLIFY,
 	    Sdprintf("Unconditional answer after conditional\n"));
-      simplify_answer(wl, answer, true);
+      simplify_answer_eagerly(wl, answer);
     }
 					/* Incremental tabling */
     if ( wl->table->data.IDG && wl->table->data.IDG->reevaluating )
     { if ( isoff(answer, TN_IDG_UNCONDITIONAL) )
-	simplify_answer(wl, answer, true);
+	simplify_answer_eagerly(wl, answer);
     }
 
     DEBUG(TABLING_NO_EARLY_COMPLETION,
@@ -2010,11 +2011,13 @@ typedef struct propagate
 typedef struct agenda
 { size_t	done;
   tmp_buffer	buffer;
+  bool		eager;			/* simplifying before completion */
 } spf_agenda;
 
 static void
 init_spf_agenda(spf_agenda *a)
 { a->done = 0;
+  a->eager = false;
   initBuffer(&a->buffer);
 }
 
@@ -2089,12 +2092,26 @@ remove_conditional_answer(spf_agenda *agenda, trie_node *answer)
 	  print_delay("    Removing conditional answer", di->variant, answer));
 
     destroy_delay_info(at, answer, true);
-    trie_delete(at, answer, true);		/* cannot prune as may be */
+    trie_delete(at, answer, false);		/* cannot prune as may be */
     agenda->done++;				/* in worklist delay lists */
     wl->undefined--;
 
+    /* While its component is evaluated, the answer may be derived again,
+     * so that it is false is only known when the component completes:
+     * simplify_component() propagates it then (`pos_undefined`, or a
+     * negated table with no answers).
+     */
     if ( !isEmptyBuffer(&wl->delays) )
-      push_propagate(agenda, wl, answer, false);
+    { if ( agenda->eager && wl->component &&
+	   wl->component->status == SCC_ACTIVE )
+      { addBuffer(&wl->deferred_false, answer, trie_node *);
+	if ( wl->component->neg_status == SCC_NEG_NONE ||
+	     wl->component->neg_status == SCC_NEG_SIMPLIFY )
+	  wl->component->neg_status = SCC_NEG_DELAY;
+      } else
+      { push_propagate(agenda, wl, answer, false);
+      }
+    }
   }
 
   return true;
@@ -2282,6 +2299,25 @@ propagate_result(spf_agenda *agenda,
 }
 
 
+/* An answer became unconditional before its component is complete: what
+ * becomes true of it may be propagated, what becomes false not yet.
+ */
+
+static bool
+simplify_answer_eagerly(worklist *wl, trie_node *answer)
+{ spf_agenda agenda;
+  propagate *p;
+
+  init_spf_agenda(&agenda);
+  agenda.eager = true;
+  push_propagate(&agenda, wl, answer, true);
+  while( (p=pop_propagate(&agenda)) )
+    propagate_result(&agenda, p->worklist, p->answer, p->result);
+  exit_spf_agenda(&agenda);
+
+  return true;
+}
+
 static bool
 simplify_answer(worklist *wl, trie_node *answer, int truth)
 { spf_agenda agenda;
@@ -2313,6 +2349,32 @@ live_answer_node(trie_node *n, void *ctx)
     return n;
 
   return NULL;
+}
+
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+An unconditional answer of the table, if it has one.  A negated table is
+ground, so this is its only answer: tnot/1 of it is false.  Answers that
+delay  on  tnot(this)  and  were  added  after  the  answer  became
+unconditional were not there when that was propagated, so the component
+simplification must propagate it again.
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
+static void *
+unconditional_answer_node(trie_node *n, void *ctx)
+{ (void)ctx;
+
+  if ( n->value && isoff(n, TN_IDG_DELETED) && !answer_is_conditional(n) )
+    return n;
+
+  return NULL;
+}
+
+static trie_node *
+table_unconditional_answer(trie *atrie)
+{ if ( atrie->value_count == 0 )
+    return NULL;
+
+  return map_trie_node(&atrie->root, unconditional_answer_node, NULL);
 }
 
 static bool
@@ -2377,6 +2439,38 @@ simplify_component(tbl_component *scc)
 	push_propagate(&agenda, wl, NULL, false);
 	while( (p=pop_propagate(&agenda)) )
 	  propagate_result(&agenda, p->worklist, p->answer, p->result);
+      } else if ( wl->negative &&
+		  wl->neg_delayed &&
+		  !isEmptyBuffer(&wl->delays) )
+      { trie_node *an = table_unconditional_answer(wl->table);
+
+	if ( an )
+	{ DEBUG(MSG_TABLING_SIMPLIFY,
+		print_answer("Propagating unconditional answer to negations", an));
+	  count++;
+	  push_propagate(&agenda, wl, an, true);
+	  while( (p=pop_propagate(&agenda)) )
+	    propagate_result(&agenda, p->worklist, p->answer, p->result);
+	}
+      }
+
+      if ( !isEmptyBuffer(&wl->deferred_false) )
+      { trie_node **bn = baseBuffer(&wl->deferred_false, trie_node *);
+	trie_node **en = topBuffer(&wl->deferred_false, trie_node *);
+
+	for(; bn < en; bn++)
+	{ trie_node *an = *bn;
+
+	  if ( !an->value )		/* not derived again */
+	  { DEBUG(MSG_TABLING_SIMPLIFY,
+		  print_answer("Propagating deferred false answer", an));
+	    count++;
+	    push_propagate(&agenda, wl, an, false);
+	    while( (p=pop_propagate(&agenda)) )
+	      propagate_result(&agenda, p->worklist, p->answer, p->result);
+	  }
+	}
+	emptyBuffer(&wl->deferred_false, 0);
       }
 
       if ( !isEmptyBuffer(&wl->pos_undefined) )
@@ -4188,6 +4282,7 @@ new_worklist(trie *trie)
     wl->ground = true;
   initBuffer(&wl->delays);
   initBuffer(&wl->pos_undefined);
+  initBuffer(&wl->deferred_false);
   trie->data.worklist = wl;
 
   return wl;
@@ -4219,6 +4314,7 @@ free_worklist(worklist *wl)
   }
   discardBuffer(&wl->delays);
   discardBuffer(&wl->pos_undefined);
+  discardBuffer(&wl->deferred_false);
 
   release_worklist_handle(wl);
   tbl_free(TBL_FREE_WORKLIST, wl);

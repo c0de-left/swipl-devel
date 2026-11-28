@@ -149,6 +149,7 @@ typedef struct worklist
 
   buffer	delays;			/* Delayed answers */
   buffer	pos_undefined;		/* Positive undefined */
+  buffer	deferred_false;		/* Answers removed before completion */
 } worklist;
 
 

@@ -2340,8 +2340,15 @@ eval_dl_in_residual(G) :-
     ;	writeln(user_error, 'MISSING CALL? '(G)),
         fail
     ),
-    '$tbl_table_status'(SGF, _Status, _Wrapper, Return),
+    '$tbl_table_status'(SGF, _Status, Wrapper, Return),
+    residual_instance(Wrapper, G),	% from a more general table: its instance
     eval_subgoal_in_residual(SGF, Return).
+
+residual_instance(_:Wrapper, _:G) :-
+    !,
+    Wrapper = G.
+residual_instance(Wrapper, G) :-
+    Wrapper = G.
 
 more_general_table(G, Trie) :-
     term_attvars(G, []),

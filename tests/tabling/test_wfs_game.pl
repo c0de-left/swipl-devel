@@ -1,0 +1,109 @@
+/*  Part of SWI-Prolog
+
+    Author:        Forest Gregg
+    E-mail:        -
+    WWW:           http://www.swi-prolog.org
+    Copyright (c)  2026, the author
+    All rights reserved.
+
+    Redistribution and use in source and binary forms, with or without
+    modification, are permitted provided that the following conditions
+    are met:
+
+    1. Redistributions of source code must retain the above copyright
+       notice, this list of conditions and the following disclaimer.
+
+    2. Redistributions in binary form must reproduce the above copyright
+       notice, this list of conditions and the following disclaimer in
+       the documentation and/or other materials provided with the
+       distribution.
+
+    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+    "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+    LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS
+    FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
+    COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+    INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+    BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+    LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+    CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+    LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
+    ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+    POSSIBILITY OF SUCH DAMAGE.
+*/
+
+:- module(test_wfs_game,
+          [ test_wfs_game/0
+          ]).
+:- use_module(library(plunit)).
+:- use_module(library(lists)).
+
+/** <module> The game of moves under the well-founded semantics
+
+w(X) is true where X has a move to a position that loses.  Each case
+is the smallest graph a random search found where the answers were
+wrong (or the system crashed), against the well-founded model computed
+by the alternating fixpoint.
+
+  - wfs_crash: an answer removed in simplification was pruned from the
+    trie while a worklist's delay buffer still pointed at it.
+  - premature_false: an answer removed before its component completed
+    was propagated as false, though another derivation was to come.
+  - deferred_false: as above, in a component that had no negation of
+    its own to make it simplify at completion.
+  - negation_of_true: a conditional answer delaying on tnot(G) added
+    after G became unconditional was never simplified.
+  - residual_instance: answer completion read a positive condition on
+    an answer of a more general table as a condition on any answer.
+
+Each answer is given with its truth: t (true) or u (undefined).
+*/
+
+test_wfs_game :-
+    run_tests([ wfs_game
+              ]).
+
+:- begin_tests(wfs_game).
+
+:- dynamic e/2 as incremental.
+:- table w/1 as incremental.
+:- table (r/1, d/2) as incremental.
+
+w(X) :- e(X,Y), tnot(w(Y)).
+
+d(X, [Y]) :- e(X,Y), tnot(r(Y)).
+r(X) :- d(X, _).
+
+edges(Edges) :-
+    abolish_all_tables,
+    retractall(e(_,_)),
+    forall(member(X-Y, Edges), assertz(e(X,Y))).
+
+truth(Goal, Template, Answers) :-
+    findall(Template-T,
+            ( call_delays(Goal, D), ( D == true -> T = t ; T = u ) ),
+            Answers0),
+    msort(Answers0, Answers).
+
+test(wfs_crash, Ws == [n0-t, n2-t, n5-u, n7-u, n8-u, n9-u]) :-
+    edges([n5-n8, n7-n9, n4-n2, n9-n5, n2-n7, n2-n0, n2-n3, n8-n9, n0-n6, n6-n2]),
+    truth(w(X), X, Ws).
+test(premature_false, Ws == [n0-u, n1-u, n2-u, n4-u, n5-u, n6-u, n8-t]) :-
+    edges([n8-n2, n4-n8, n8-n5, n0-n1, n6-n0, n5-n6, n1-n4, n2-n2, n8-n7, n4-n5]),
+    truth(w(X), X, Ws).
+test(deferred_false, Ws == [n2-t, n4-t, n6-u]) :-
+    edges([n4-n6, n7-n4, n10-n2, n2-n7, n4-n2, n4-n5, n6-n6]),
+    truth(w(X), X, Ws).
+test(negation_of_true, Ds == [(n3-n4)-u, (n3-n6)-t, (n3-n8)-t, (n4-n4)-u]) :-
+    edges([n3-n8, n8-n3, n3-n6, n3-n4, n4-n4]),
+    truth(d(X, [Y]), X-Y, Ds).
+test(residual_instance, Ds == [(n1-n3)-t, (n1-n6)-u, (n4-n6)-u, (n6-n8)-u,
+                               (n7-n4)-u, (n8-n9)-u, (n9-n7)-u]) :-
+    edges([n1-n8, n8-n1]),
+    forall(call_delays(r(_), _), true),
+    retract(e(n1,n8)), retract(e(n8,n1)),
+    forall(member(X0-Y0, [n1-n3, n1-n6, n4-n6, n6-n8, n7-n4, n8-n9, n9-n1, n9-n7]),
+           assertz(e(X0,Y0))),
+    truth(d(X, [Y]), X-Y, Ds).
+
+:- end_tests(wfs_game).

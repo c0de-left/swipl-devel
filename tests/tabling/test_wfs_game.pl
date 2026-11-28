@@ -55,6 +55,15 @@ by the alternating fixpoint.
     after G became unconditional was never simplified.
   - residual_instance: answer completion read a positive condition on
     an answer of a more general table as a condition on any answer.
+  - residual_table, and its subsumptive twin: a bound call read first,
+    then the open call.  Answer completion read a positive condition
+    from a table that did not yet hold its answer (the bound call's,
+    not yet given its answers), and took it as false.
+  - consumer_merge: a call answered by subsumption from an incomplete
+    more general table did not join its component, so completed first,
+    and its worklist was gone when an answer came; nor did it depend
+    on the table for incremental tabling, so kept stale answers after
+    a change.
 
 Each answer is given with its truth: t (true) or u (undefined).
 */
@@ -73,6 +82,19 @@ w(X) :- e(X,Y), tnot(w(Y)).
 
 d(X, [Y]) :- e(X,Y), tnot(r(Y)).
 r(X) :- d(X, _).
+
+:- table (sd/2, sr/1) as (subsumptive, incremental).
+
+sd(X, [Y]) :- e(X,Y), tnot(sr(Y)).
+sr(X) :- sd(X, _).
+
+:- dynamic([stance/3, premise/3, withdrawn/1], [incremental(true)]).
+:- table (whole/2, says/2, stands/2, lacks/1) as (subsumptive, incremental).
+
+whole(Q, V) :- says(Q, V).
+says(Q, V) :- stance(S, Q, V), \+ withdrawn(S), tnot(lacks(S)).
+stands(Q, V) :- says(Q, V).
+lacks(S) :- premise(S, Q, V), tnot(stands(Q, V)).
 
 edges(Edges) :-
     abolish_all_tables,
@@ -105,5 +127,21 @@ test(residual_instance, Ds == [(n1-n3)-t, (n1-n6)-u, (n4-n6)-u, (n6-n8)-u,
     forall(member(X0-Y0, [n1-n3, n1-n6, n4-n6, n6-n8, n7-n4, n8-n9, n9-n1, n9-n7]),
            assertz(e(X0,Y0))),
     truth(d(X, [Y]), X-Y, Ds).
+test(residual_table, Ds == [(n1-n9)-u, (n4-n5)-u, (n4-n6)-t, (n5-n1)-u, (n7-n8)-t, (n9-n5)-u]) :-
+    edges([n5-n1, n4-n6, n4-n7, n8-n4, n9-n5, n7-n8, n4-n5, n1-n9, n1-n4]),
+    forall(call_delays(d(n5, [_]), _), true),
+    truth(d(X, [Y]), X-Y, Ds).
+test(residual_table_subsumptive, Ds == [(n1-n9)-u, (n4-n5)-u, (n4-n6)-t, (n5-n1)-u, (n7-n8)-t, (n9-n5)-u]) :-
+    edges([n5-n1, n4-n6, n4-n7, n8-n4, n9-n5, n7-n8, n4-n5, n1-n9, n1-n4]),
+    forall(call_delays(sd(n5, [_]), _), true),
+    truth(sd(X, [Y]), X-Y, Ds).
+test(consumer_merge, [Before, After] == [[ends-jan, holds-true], []]) :-
+    abolish_all_tables,
+    retractall(stance(_,_,_)), retractall(premise(_,_,_)), retractall(withdrawn(_)),
+    assertz(stance(s1, holds, true)), assertz(stance(s2, ends, jan)),
+    assertz(premise(s2, holds, true)),
+    findall(Q-V, whole(Q, V), B0), msort(B0, Before),
+    assertz(withdrawn(s1)),
+    findall(Q-V, whole(Q, V), A0), msort(A0, After).
 
 :- end_tests(wfs_game).

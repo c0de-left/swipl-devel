@@ -476,11 +476,12 @@ start_subsumptive_tabling(Closure, Wrapper, Worker) :-
         mon_consumer(Wrapper, ATrie, Skeleton,
                      '$tbl_answer_update_dl'(ATrie, Skeleton)) % see (*)
     ;   subsuming_table(Wrapper, ATrie),
-        '$tbl_table_status'(ATrie, Status, GenWrapper, GenSkeleton)
+        '$tbl_consumer_status'(ATrie, Status, GenWrapper, GenSkeleton)
     ->  (   Status == invalid
         ->  forall(reeval(ATrie, GenWrapper, GenSkeleton), true),
             start_subsumptive_tabling(Closure, Wrapper, Worker)
-        ;   wrapper_skeleton(GenWrapper, GenSkeleton, Wrapper, Skeleton),
+        ;   '$idg_add_edge'(ATrie),		% depends on it, as on a complete one
+            wrapper_skeleton(GenWrapper, GenSkeleton, Wrapper, Skeleton),
             mon_consumer(Wrapper, ATrie, Skeleton,
                          ( shift_for_copy(call_info(GenSkeleton, Skeleton, Status)),
                            unify_subsumptive(Skeleton, GenSkeleton)
@@ -2387,16 +2388,29 @@ eval_dl_in_residual(tnot(G)) :-
     tnot(eval_subgoal_in_residual(SGF, Return)).
 eval_dl_in_residual(G) :-
     tdebug(ac, ' ? ~p', [G]),
-    (   current_table(G, SGF)
-    ->	true
-    ;   more_general_table(G, SGF)
-    ->	true
-    ;	writeln(user_error, 'MISSING CALL? '(G)),
+    (   residual_table(G, SGF, Return)
+    ->  eval_subgoal_in_residual(SGF, Return)
+    ;   \+ ( current_table(G, _) ; more_general_table(G, _) )
+    ->  writeln(user_error, 'MISSING CALL? '(G)),
         fail
+    ).
+
+%   residual_table(+Goal, -Trie, -Return): a table holding the answer a
+%   positive condition Goal refers to, and the answer's skeleton in it.
+%   The condition names the answer by its goal, not by its table, and
+%   several tables can hold it: its own, and others variant or more
+%   general, such as a leader that is not yet given its answers.  The
+%   atom is one, so any table that holds the answer will do; one that
+%   does not hold it does not show it false.
+
+residual_table(G, SGF, Return) :-
+    (   current_table(G, SGF)
+    ;   more_general_table(G, SGF)
     ),
     '$tbl_table_status'(SGF, _Status, Wrapper, Return),
     residual_instance(Wrapper, G),	% from a more general table: its instance
-    eval_subgoal_in_residual(SGF, Return).
+    \+ \+ '$tbl_answer'(SGF, Return, _),
+    !.
 
 residual_instance(_:Wrapper, _:G) :-
     !,

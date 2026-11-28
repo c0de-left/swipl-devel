@@ -6563,6 +6563,46 @@ PRED_IMPL("$tbl_table_status", 4, tbl_table_status, 0)
 }
 
 
+/** '$tbl_consumer_status'(+Trie, -Status, -Wrapper, -Skeleton)
+ *
+ * As '$tbl_table_status'/4, for a call that is to consume the answers
+ * of Trie: a subsumed call answered from the more general table Trie.
+ * Where Trie is incomplete and of another component, that component is
+ * merged with the current one, as for a variant call
+ * (unify_table_status() with `create`).  Otherwise the consumer could
+ * complete before Trie, and its worklist be gone when Trie passes it
+ * an answer.
+ */
+
+static
+PRED_IMPL("$tbl_consumer_status", 4, tbl_consumer_status, 0)
+{ PRED_LD
+  trie *trie;
+  term_t wv = PL_new_term_ref();
+
+  if ( !get_trie(A1, &trie) )
+    return false;
+  if ( isoff(trie, TRIE_COMPLETE) )
+  { worklist *wl = trie->data.worklist;
+
+    if ( WL_IS_WORKLIST(wl) && wl->component != LD->tabling.component &&
+	 wl->owner == LD )
+    { size_t size0 = wls_size(wl->component->created_worklists);
+
+      merge_component(wl->component);
+      LD->tabling.component = wl->component;
+      if ( !tripwire_scc_subgoals(wl, size0) )
+	return false;
+    }
+  }
+
+  return ( unify_table_status(A2, trie, NULL, false) &&
+	   unify_skeleton(trie, wv, A4) &&
+	   PL_unify(A3, wv)
+	 );
+}
+
+
 /** '$tbl_table_pi'(+ATrie, -PredicateIndicator)
  *
  * Get the predicate indicator that is associated with an answer trie.
@@ -13187,6 +13227,7 @@ BeginPredDefs(tabling)
   PRED_DEF("$tbl_global_variant_table", 1, tbl_global_variant_table, 0)
   PRED_DEF("$tbl_table_status",         2, tbl_table_status,         0)
   PRED_DEF("$tbl_table_status",		4, tbl_table_status,	     0)
+  PRED_DEF("$tbl_consumer_status",	4, tbl_consumer_status,	     0)
   PRED_DEF("$tbl_table_pi",             2, tbl_table_pi,	     0)
   PRED_DEF("$tbl_table_complete_all",	3, tbl_table_complete_all,   0)
   PRED_DEF("$tbl_leader_complete",	4, tbl_leader_complete,	     0)

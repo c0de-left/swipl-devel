@@ -59,6 +59,9 @@ by the alternating fixpoint.
     then the open call.  Answer completion read a positive condition
     from a table that did not yet hold its answer (the bound call's,
     not yet given its answers), and took it as false.
+  - stale_table: after a change, answer completion read a positive
+    condition from a table the change made invalid, which still held
+    the answer as it was before.
   - consumer_merge: a call answered by subsumption from an incomplete
     more general table did not join its component, so completed first,
     and its worklist was gone when an answer came; nor did it depend
@@ -135,6 +138,15 @@ test(residual_table_subsumptive, Ds == [(n1-n9)-u, (n4-n5)-u, (n4-n6)-t, (n5-n1)
     edges([n5-n1, n4-n6, n4-n7, n8-n4, n9-n5, n7-n8, n4-n5, n1-n9, n1-n4]),
     forall(call_delays(sd(n5, [_]), _), true),
     truth(sd(X, [Y]), X-Y, Ds).
+test(stale_table, Ds == [(n0-n1)-u, (n1-n3)-u, (n1-n4)-u, (n2-n0)-u, (n2-n6)-t, (n3-n3)-u, (n4-n4)-u]) :-
+    edges([n6-n6]),
+    forall(call_delays(d(_, [_]), _), true),
+    retract(e(n6,n6)),
+    forall(member(X0-Y0, [n1-n2, n1-n3, n2-n2]), assertz(e(X0,Y0))),
+    forall(call_delays(d(n1, [_]), _), true),
+    retract(e(n1,n2)), retract(e(n2,n2)),
+    forall(member(X1-Y1, [n0-n1, n1-n4, n2-n0, n2-n6, n3-n3, n4-n2, n4-n4]), assertz(e(X1,Y1))),
+    truth(d(X, [Y]), X-Y, Ds).
 test(consumer_merge, [Before, After] == [[ends-jan, holds-true], []]) :-
     abolish_all_tables,
     retractall(stance(_,_,_)), retractall(premise(_,_,_)), retractall(withdrawn(_)),

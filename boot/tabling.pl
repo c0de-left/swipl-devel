@@ -2401,13 +2401,16 @@ eval_dl_in_residual(G) :-
 %   several tables can hold it: its own, and others variant or more
 %   general, such as a leader that is not yet given its answers.  The
 %   atom is one, so any table that holds the answer will do; one that
-%   does not hold it does not show it false.
+%   does not hold it does not show it false.  Nor will a table made
+%   invalid by a change and not yet evaluated again: what it holds is
+%   of the facts before the change.
 
 residual_table(G, SGF, Return) :-
     (   current_table(G, SGF)
     ;   more_general_table(G, SGF)
     ),
-    '$tbl_table_status'(SGF, _Status, Wrapper, Return),
+    '$tbl_table_status'(SGF, Status, Wrapper, Return),
+    Status \== invalid,
     residual_instance(Wrapper, G),	% from a more general table: its instance
     \+ \+ '$tbl_answer'(SGF, Return, _),
     !.
